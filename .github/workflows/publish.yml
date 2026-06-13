@@ -46,6 +46,6 @@ jobs:
           path: dist/
 
       - name: Publish to PyPI
+        # OIDC trusted-publisher flow: with `id-token: write` permission and the
+        # `pypi` environment gate above, no long-lived API token is needed.
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          password: ${{ secrets.PYPI_API_TOKEN }}

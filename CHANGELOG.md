@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-06-13
+
+### Added
+
+- **Subdomain CRUD** — `create_subdomain()`, `get_subdomain()`, `list_subdomains()`, `update_subdomain()`, `delete_subdomain()` (sync + async)
+- **Object Storage CRUD** — `create_bucket()`, `list_buckets()`, `delete_bucket()`, `list_objects()`, `upload_object()`, `get_object_url()`, `delete_object()` (sync + async)
+- **Reverse Proxy Rules** — `create_proxy_rule()`, `list_proxy_rules()`, `delete_proxy_rule()` (sync + async)
+- **Async parity** — `aenable_checkpoints()` and `aget_state()` async twins on `AsyncClient`
+- **New Models** — `DeployDirectResponse`, `APIStatus`, `Subdomain`, `SubdomainCreate`, `StorageBucket`, `StorageObject`, `StorageUploadResponse`, `ProxyRule`
+
+### Changed
+
+- `deploy_direct()` now returns a typed `DeployDirectResponse` instead of a raw `Dict[str, Any]`
+- `get_status()` now returns a typed `APIStatus` instead of a raw `Dict[str, Any]`
+- 404 responses are now dispatched to resource-specific exceptions (`BotNotFoundError`, `RuntimeNotFoundError`, `ContainerNotFoundError`) based on the request path; generic resources still raise `NotFoundError`
+- `WalletSessionAuth` no longer blocks the event loop when used with `AsyncClient` — added `get_auth_headers_async()` (the async client prefers it when present)
+- `__version__` is now sourced from installed package metadata (single source of truth: `pyproject.toml`)
+- Publishing uses OIDC trusted-publisher flow only (removed the long-lived `PYPI_API_TOKEN`)
+
+### Removed
+
+- `setup.py` — packaging is now fully PEP 517 / `pyproject.toml`-based. `pip install -e .` requires pip >= 21.3 (PEP 660 editable installs).
+
 ## [0.3.0] - 2026-03-01
 
 ### Added
@@ -76,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - httpx >= 0.24.0
 - pydantic >= 2.0.0
 
+[0.4.0]: https://github.com/moltbunker/moltbunker-sdk/releases/tag/v0.4.0
 [0.3.0]: https://github.com/moltbunker/moltbunker-sdk/releases/tag/v0.3.0
 [0.2.0]: https://github.com/moltbunker/moltbunker-sdk/releases/tag/v0.2.0
 [0.1.0]: https://github.com/moltbunker/moltbunker-sdk/releases/tag/v0.1.0

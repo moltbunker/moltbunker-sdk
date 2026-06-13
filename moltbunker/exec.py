@@ -34,8 +34,7 @@ FRAME_ERROR = 0x06
 def _require_deps() -> None:
     if not HAS_WEBSOCKETS:
         raise ImportError(
-            "Exec sessions require websockets. "
-            "Install with: pip install 'moltbunker[ws]'"
+            "Exec sessions require websockets. " "Install with: pip install 'moltbunker[ws]'"
         )
     if not HAS_WEB3:
         raise ImportError(
@@ -122,18 +121,14 @@ class ExecSession:
         import websockets.sync.client as ws_sync
 
         # Step 1: Get challenge
-        challenge = _exec_challenge(
-            self._api_base_url, self._container_id, self._token
-        )
+        challenge = _exec_challenge(self._api_base_url, self._container_id, self._token)
 
         # Step 2: Sign challenge
         nonce = challenge.get("nonce", challenge.get("message", ""))
         signature = _sign_challenge(self._private_key, nonce)
 
         # Step 3: Open WebSocket with signed params
-        ws_url = self._api_base_url.replace("https://", "wss://").replace(
-            "http://", "ws://"
-        )
+        ws_url = self._api_base_url.replace("https://", "wss://").replace("http://", "ws://")
         url = (
             f"{ws_url}/exec"
             f"?nonce={nonce}"
@@ -295,9 +290,7 @@ class AsyncExecSession:
         signature = _sign_challenge(self._private_key, nonce)
 
         # Step 3: Open WebSocket
-        ws_url = self._api_base_url.replace("https://", "wss://").replace(
-            "http://", "ws://"
-        )
+        ws_url = self._api_base_url.replace("https://", "wss://").replace("http://", "ws://")
         url = (
             f"{ws_url}/exec"
             f"?nonce={nonce}"

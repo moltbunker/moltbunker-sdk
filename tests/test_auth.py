@@ -55,10 +55,13 @@ class TestWalletAuth:
     @pytest.fixture
     def mock_web3(self):
         """Mock web3 dependencies"""
-        with patch.dict('sys.modules', {
-            'eth_account': MagicMock(),
-            'eth_account.messages': MagicMock(),
-        }):
+        with patch.dict(
+            "sys.modules",
+            {
+                "eth_account": MagicMock(),
+                "eth_account.messages": MagicMock(),
+            },
+        ):
             yield
 
     def test_wallet_auth_requires_web3(self):
@@ -68,6 +71,7 @@ class TestWalletAuth:
 
         if not HAS_WEB3:
             from moltbunker.auth import WalletAuth
+
             with pytest.raises(ImportError, match="web3"):
                 WalletAuth("0x" + "a" * 64)
 
@@ -101,6 +105,7 @@ class TestWalletAuth:
 
         if HAS_WEB3:
             from moltbunker.auth import WalletAuth
+
             with pytest.raises(ValueError, match="cannot be empty"):
                 WalletAuth("")
 
@@ -134,3 +139,66 @@ class TestGetAuthFromEnv:
             auth = get_auth_from_env()
             assert auth is not None
             assert auth.auth_type == "wallet"
+
+
+# --- SDK-04: async-safe WalletSessionAuth ---
+
+import asyncio  # noqa: E402
+
+import httpx  # noqa: E402
+import respx  # noqa: E402
+
+
+class TestWalletSessionAuthAsync:
+    """The async challenge-response path must not block the event loop."""
+
+    def test_authenticate_async_sets_token(self):
+        from moltbunker.auth import HAS_WEB3
+
+        if not HAS_WEB3:
+            pytest.skip("web3 not installed")
+
+        from moltbunker.auth import WalletSessionAuth
+
+        base = "https://test.api.com/v1"
+        # A throwaway, value-less test key (NOT a real secret).
+        auth = WalletSessionAuth("0x" + "a" * 64, api_base_url=base)
+
+        with respx.mock:
+            respx.post(f"{base}/auth/challenge").mock(
+                return_value=httpx.Response(200, json={"message": "sign me", "expires_in": 300})
+            )
+            respx.post(f"{base}/auth/verify").mock(
+                return_value=httpx.Response(
+                    200, json={"access_token": "wt_async_token", "expires_in": 3600}
+                )
+            )
+
+            asyncio.run(auth._authenticate_async())
+
+        assert auth._session_token == "wt_async_token"
+
+    def test_get_auth_headers_async(self):
+        from moltbunker.auth import HAS_WEB3
+
+        if not HAS_WEB3:
+            pytest.skip("web3 not installed")
+
+        from moltbunker.auth import WalletSessionAuth
+
+        base = "https://test.api.com/v1"
+        auth = WalletSessionAuth("0x" + "b" * 64, api_base_url=base)
+
+        with respx.mock:
+            respx.post(f"{base}/auth/challenge").mock(
+                return_value=httpx.Response(200, json={"message": "sign me", "expires_in": 300})
+            )
+            respx.post(f"{base}/auth/verify").mock(
+                return_value=httpx.Response(
+                    200, json={"access_token": "wt_hdr_token", "expires_in": 3600}
+                )
+            )
+
+            headers = asyncio.run(auth.get_auth_headers_async())
+
+        assert headers["Authorization"] == "Bearer wt_hdr_token"

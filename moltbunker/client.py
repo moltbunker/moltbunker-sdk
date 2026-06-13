@@ -21,20 +21,25 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from . import __version__
 from .auth import APIKeyAuth, AuthStrategy, WalletAuth, get_auth_from_env
 from .exceptions import (
     AuthenticationError,
+    BotNotFoundError,
     ConnectionError,
+    ContainerNotFoundError,
     InsufficientFundsError,
     MoltbunkerError,
     NotFoundError,
     RateLimitError,
+    RuntimeNotFoundError,
     TimeoutError,
 )
 from .models import (
     AgentDeployment,
     AgentInvokeResponse,
     AgentSpec,
+    APIStatus,
     Bot,
     Catalog,
     CatalogCategory,
@@ -46,16 +51,23 @@ from .models import (
     CrawlJob,
     CrawlResult,
     CrawlStats,
+    DeployDirectResponse,
     Deployment,
     MCPToolDef,
     MemoryEntry,
     Migration,
+    ProxyRule,
     Region,
     ReplicaLocation,
     ResourceLimits,
     Runtime,
     Snapshot,
     SnapshotType,
+    StorageBucket,
+    StorageObject,
+    StorageUploadResponse,
+    Subdomain,
+    SubdomainCreate,
     ThreatLevel,
     ThreatLevelValue,
     ThreatSignal,
@@ -74,6 +86,7 @@ def _parse_dt(raw: Optional[str]) -> Optional[datetime]:
     # Go marshals with nanosecond precision (9 digits) but Python 3.9's
     # fromisoformat only handles up to 6 (microseconds). Truncate.
     import re
+
     s = re.sub(r"(\.\d{6})\d+", r"\1", s)
     return datetime.fromisoformat(s)
 
@@ -97,6 +110,79 @@ def _parse_container_info(data: Dict[str, Any]) -> ContainerInfo:
     )
 
 
+def _parse_deploy_direct_response(data: Dict[str, Any]) -> DeployDirectResponse:
+    """Parse a DeployDirectResponse dict from the /deploy endpoint."""
+    return DeployDirectResponse(
+        container_id=data.get("container_id", data.get("id", "")),
+        status=data.get("status", ""),
+        regions=data.get("regions", []),
+        onion_address=data.get("onion_address"),
+        locations=[ReplicaLocation(**loc) for loc in data.get("locations", [])],
+        created_at=_parse_dt(data.get("created_at")),
+    )
+
+
+def _parse_subdomain(data: Dict[str, Any]) -> Subdomain:
+    """Parse a Subdomain dict from the API."""
+    return Subdomain(
+        id=data["id"],
+        container_id=data.get("container_id", ""),
+        subdomain=data.get("subdomain", ""),
+        custom_domain=data.get("custom_domain"),
+        tls_enabled=data.get("tls_enabled", False),
+        created_at=_parse_dt(data.get("created_at")),
+        expires_at=_parse_dt(data.get("expires_at")),
+    )
+
+
+def _parse_storage_bucket(data: Dict[str, Any]) -> StorageBucket:
+    """Parse a StorageBucket dict from the API."""
+    return StorageBucket(
+        id=data.get("id", ""),
+        name=data["name"],
+        region=data.get("region", ""),
+        size_bytes=data.get("size_bytes", 0),
+        object_count=data.get("object_count", 0),
+        created_at=_parse_dt(data.get("created_at")),
+    )
+
+
+def _parse_storage_object(data: Dict[str, Any]) -> StorageObject:
+    """Parse a StorageObject dict from the API."""
+    return StorageObject(
+        key=data["key"],
+        bucket=data.get("bucket", ""),
+        size_bytes=data.get("size_bytes", 0),
+        content_type=data.get("content_type", ""),
+        etag=data.get("etag", ""),
+        last_modified=_parse_dt(data.get("last_modified")),
+    )
+
+
+def _parse_storage_upload_response(data: Dict[str, Any]) -> StorageUploadResponse:
+    """Parse a StorageUploadResponse dict from the API."""
+    return StorageUploadResponse(
+        key=data["key"],
+        bucket=data.get("bucket", ""),
+        etag=data.get("etag", ""),
+        size_bytes=data.get("size_bytes", 0),
+        url=data.get("url", ""),
+    )
+
+
+def _parse_proxy_rule(data: Dict[str, Any]) -> ProxyRule:
+    """Parse a ProxyRule dict from the API."""
+    return ProxyRule(
+        id=data["id"],
+        container_id=data.get("container_id", ""),
+        listen_port=data.get("listen_port", 0),
+        target_host=data.get("target_host", ""),
+        target_port=data.get("target_port", 0),
+        protocol=data.get("protocol", "tcp"),
+        created_at=_parse_dt(data.get("created_at")),
+    )
+
+
 class BaseClient:
     """Base client with common functionality"""
 
@@ -116,7 +202,7 @@ class BaseClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "moltbunker-python/0.3.0",
+            "User-Agent": f"moltbunker-python/{__version__}",
         }
         headers.update(self._auth.get_auth_headers())
         return headers
@@ -155,6 +241,23 @@ class BaseClient:
             except (KeyError, TypeError):
                 raise InsufficientFundsError(message, status_code=status)
         elif status == 404:
+            # Dispatch a typed 404 based on the request URL path so callers can
+            # catch resource-specific errors. The path is sniffed from the
+            # originating httpx.Request attached to the response.
+            path = ""
+            try:
+                request = response.request
+                if request is not None:
+                    path = request.url.path
+            except RuntimeError:
+                # response.request raises if no request is bound (defensive).
+                path = ""
+            if "/bots/" in path:
+                raise BotNotFoundError(message, status)
+            elif "/runtimes/" in path:
+                raise RuntimeNotFoundError(message, status)
+            elif "/containers/" in path:
+                raise ContainerNotFoundError(message, status)
             raise NotFoundError(message, status)
         elif status == 429:
             retry_after = response.headers.get("Retry-After")
@@ -489,9 +592,7 @@ class Client(BaseClient):
             region=data["region"],
             node_id=data["node_id"],
             created_at=_parse_dt(data["created_at"]),
-            started_at=_parse_dt(data["started_at"])
-            if data.get("started_at")
-            else None,
+            started_at=_parse_dt(data["started_at"]) if data.get("started_at") else None,
             onion_address=data.get("onion_address"),
         )
         deployment._client = self
@@ -509,9 +610,7 @@ class Client(BaseClient):
             region=data["region"],
             node_id=data["node_id"],
             created_at=_parse_dt(data["created_at"]),
-            started_at=_parse_dt(data["started_at"])
-            if data.get("started_at")
-            else None,
+            started_at=_parse_dt(data["started_at"]) if data.get("started_at") else None,
             onion_address=data.get("onion_address"),
         )
         deployment._client = self
@@ -535,9 +634,7 @@ class Client(BaseClient):
                 region=item["region"],
                 node_id=item["node_id"],
                 created_at=_parse_dt(item["created_at"]),
-                started_at=_parse_dt(item["started_at"])
-                if item.get("started_at")
-                else None,
+                started_at=_parse_dt(item["started_at"]) if item.get("started_at") else None,
                 onion_address=item.get("onion_address"),
             )
             deployment._client = self
@@ -703,6 +800,8 @@ class Client(BaseClient):
         """
         snapshot = self.create_snapshot(container_id, SnapshotType.CHECKPOINT)
         response = self._client.get(f"/snapshots/{snapshot.id}/data")
+        if response.status_code >= 400:
+            self._handle_error(response)
         return response.content
 
     # Cloning
@@ -738,9 +837,7 @@ class Client(BaseClient):
             reason=data.get("reason", ""),
             snapshot_id=data.get("snapshot_id"),
             created_at=_parse_dt(data["created_at"]),
-            completed_at=_parse_dt(data["completed_at"])
-            if data.get("completed_at")
-            else None,
+            completed_at=_parse_dt(data["completed_at"]) if data.get("completed_at") else None,
             error=data.get("error"),
         )
 
@@ -758,9 +855,7 @@ class Client(BaseClient):
             reason=data.get("reason", ""),
             snapshot_id=data.get("snapshot_id"),
             created_at=_parse_dt(data["created_at"]),
-            completed_at=_parse_dt(data["completed_at"])
-            if data.get("completed_at")
-            else None,
+            completed_at=_parse_dt(data["completed_at"]) if data.get("completed_at") else None,
             error=data.get("error"),
         )
 
@@ -790,9 +885,7 @@ class Client(BaseClient):
                 reason=item.get("reason", ""),
                 snapshot_id=item.get("snapshot_id"),
                 created_at=_parse_dt(item["created_at"]),
-                completed_at=_parse_dt(item["completed_at"])
-                if item.get("completed_at")
-                else None,
+                completed_at=_parse_dt(item["completed_at"]) if item.get("completed_at") else None,
                 error=item.get("error"),
             )
             for item in data.get("clones", [])
@@ -884,7 +977,7 @@ class Client(BaseClient):
         reservation_id: Optional[str] = None,
         min_provider_tier: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, Any]:
+    ) -> DeployDirectResponse:
         """Deploy a container directly (non-escrow path).
 
         Args:
@@ -900,7 +993,7 @@ class Client(BaseClient):
             env: Environment variables
 
         Returns:
-            Deploy response dict (container_id, status, regions, etc.)
+            Typed DeployDirectResponse (container_id, status, regions, etc.)
         """
         payload: Dict[str, Any] = {"image": image}
         if resources:
@@ -921,7 +1014,8 @@ class Client(BaseClient):
         if env:
             payload["env"] = env
 
-        return self._request("POST", "/deploy", json=payload)
+        data = self._request("POST", "/deploy", json=payload)
+        return _parse_deploy_direct_response(data)
 
     # Migration
 
@@ -990,9 +1084,150 @@ class Client(BaseClient):
 
     # Status
 
-    def get_status(self) -> Dict[str, Any]:
-        """Get API status."""
-        return self._request("GET", "/status")
+    def get_status(self) -> APIStatus:
+        """Get API status.
+
+        Returns:
+            Typed APIStatus (version, uptime, healthy, ...).
+        """
+        data = self._request("GET", "/status")
+        return APIStatus(
+            version=data.get("version", ""),
+            uptime=data.get("uptime", 0),
+            healthy=data.get("healthy", False),
+            providers_online=data.get("providers_online", 0),
+            containers_running=data.get("containers_running", 0),
+            timestamp=_parse_dt(data.get("timestamp")),
+        )
+
+    # Subdomains
+
+    def create_subdomain(
+        self,
+        container_id: str,
+        subdomain: str,
+        custom_domain: Optional[str] = None,
+        tls_enabled: bool = True,
+    ) -> Subdomain:
+        """Create a subdomain mapping for an exposed container."""
+        payload = SubdomainCreate(
+            container_id=container_id,
+            subdomain=subdomain,
+            custom_domain=custom_domain,
+            tls_enabled=tls_enabled,
+        ).model_dump()
+        data = self._request("POST", "/subdomains", json=payload)
+        return _parse_subdomain(data)
+
+    def get_subdomain(self, subdomain_id: str) -> Subdomain:
+        """Get a subdomain mapping by ID."""
+        data = self._request("GET", f"/subdomains/{subdomain_id}")
+        return _parse_subdomain(data)
+
+    def list_subdomains(self, container_id: Optional[str] = None) -> List[Subdomain]:
+        """List subdomain mappings, optionally filtered by container."""
+        params = {"container_id": container_id} if container_id else None
+        data = self._request("GET", "/subdomains", params=params)
+        return [_parse_subdomain(item) for item in data.get("subdomains", [])]
+
+    def update_subdomain(
+        self,
+        subdomain_id: str,
+        custom_domain: Optional[str] = None,
+        tls_enabled: Optional[bool] = None,
+    ) -> Subdomain:
+        """Update a subdomain mapping."""
+        payload: Dict[str, Any] = {}
+        if custom_domain is not None:
+            payload["custom_domain"] = custom_domain
+        if tls_enabled is not None:
+            payload["tls_enabled"] = tls_enabled
+        data = self._request("PATCH", f"/subdomains/{subdomain_id}", json=payload)
+        return _parse_subdomain(data)
+
+    def delete_subdomain(self, subdomain_id: str) -> None:
+        """Delete a subdomain mapping."""
+        self._request("DELETE", f"/subdomains/{subdomain_id}")
+
+    # Storage
+
+    def create_bucket(self, name: str, region: Optional[str] = None) -> StorageBucket:
+        """Create an object-storage bucket."""
+        payload: Dict[str, Any] = {"name": name}
+        if region:
+            payload["region"] = region
+        data = self._request("POST", "/storage/buckets", json=payload)
+        return _parse_storage_bucket(data)
+
+    def list_buckets(self) -> List[StorageBucket]:
+        """List object-storage buckets."""
+        data = self._request("GET", "/storage/buckets")
+        return [_parse_storage_bucket(item) for item in data.get("buckets", [])]
+
+    def delete_bucket(self, name: str) -> None:
+        """Delete an object-storage bucket."""
+        self._request("DELETE", f"/storage/buckets/{name}")
+
+    def upload_object(
+        self,
+        bucket: str,
+        key: str,
+        content_type: str = "application/octet-stream",
+    ) -> StorageUploadResponse:
+        """Request a presigned upload for an object.
+
+        Returns a :class:`StorageUploadResponse` containing the target key,
+        etag, and a presigned URL the caller uses to PUT the object body.
+        """
+        payload: Dict[str, Any] = {"key": key, "content_type": content_type}
+        data = self._request("POST", f"/storage/buckets/{bucket}/objects", json=payload)
+        return _parse_storage_upload_response(data)
+
+    def list_objects(self, bucket: str, prefix: Optional[str] = None) -> List[StorageObject]:
+        """List objects in a bucket."""
+        params = {"prefix": prefix} if prefix else None
+        data = self._request("GET", f"/storage/buckets/{bucket}/objects", params=params)
+        return [_parse_storage_object(item) for item in data.get("objects", [])]
+
+    def get_object_url(self, bucket: str, key: str) -> str:
+        """Get a presigned URL for an object."""
+        data = self._request("GET", f"/storage/buckets/{bucket}/objects/{key}/url")
+        return data.get("url", "")
+
+    def delete_object(self, bucket: str, key: str) -> None:
+        """Delete an object from a bucket."""
+        self._request("DELETE", f"/storage/buckets/{bucket}/objects/{key}")
+
+    # Proxy
+
+    def create_proxy_rule(
+        self,
+        container_id: str,
+        listen_port: int,
+        target_host: str,
+        target_port: int,
+        protocol: str = "tcp",
+    ) -> ProxyRule:
+        """Create a reverse-proxy rule."""
+        payload: Dict[str, Any] = {
+            "container_id": container_id,
+            "listen_port": listen_port,
+            "target_host": target_host,
+            "target_port": target_port,
+            "protocol": protocol,
+        }
+        data = self._request("POST", "/proxy/rules", json=payload)
+        return _parse_proxy_rule(data)
+
+    def list_proxy_rules(self, container_id: Optional[str] = None) -> List[ProxyRule]:
+        """List reverse-proxy rules, optionally filtered by container."""
+        params = {"container_id": container_id} if container_id else None
+        data = self._request("GET", "/proxy/rules", params=params)
+        return [_parse_proxy_rule(item) for item in data.get("rules", [])]
+
+    def delete_proxy_rule(self, rule_id: str) -> None:
+        """Delete a reverse-proxy rule."""
+        self._request("DELETE", f"/proxy/rules/{rule_id}")
 
     # Crawling
 
@@ -1412,7 +1647,13 @@ class AsyncClient(BaseClient):
         last_error: Optional[Exception] = None
         for attempt in range(_retries):
             try:
-                self._client.headers.update(self._auth.get_auth_headers())
+                # Prefer the non-blocking async auth path when the strategy
+                # exposes one (only WalletSessionAuth does); other strategies
+                # return immediately and never block the event loop.
+                if hasattr(self._auth, "get_auth_headers_async"):
+                    self._client.headers.update(await self._auth.get_auth_headers_async())
+                else:
+                    self._client.headers.update(self._auth.get_auth_headers())
 
                 response = await self._client.request(
                     method,
@@ -1590,9 +1831,7 @@ class AsyncClient(BaseClient):
             region=data["region"],
             node_id=data["node_id"],
             created_at=_parse_dt(data["created_at"]),
-            started_at=_parse_dt(data["started_at"])
-            if data.get("started_at")
-            else None,
+            started_at=_parse_dt(data["started_at"]) if data.get("started_at") else None,
             onion_address=data.get("onion_address"),
         )
         deployment._client = self
@@ -1610,9 +1849,7 @@ class AsyncClient(BaseClient):
             region=data["region"],
             node_id=data["node_id"],
             created_at=_parse_dt(data["created_at"]),
-            started_at=_parse_dt(data["started_at"])
-            if data.get("started_at")
-            else None,
+            started_at=_parse_dt(data["started_at"]) if data.get("started_at") else None,
             onion_address=data.get("onion_address"),
         )
         deployment._client = self
@@ -1665,6 +1902,50 @@ class AsyncClient(BaseClient):
             created_at=_parse_dt(data["created_at"]),
             metadata=data.get("metadata", {}),
         )
+
+    # Checkpoints
+
+    async def aenable_checkpoints(
+        self,
+        container_id: str,
+        interval_seconds: int = 300,
+        max_checkpoints: int = 10,
+    ) -> None:
+        """Enable automatic checkpoints for a container (async).
+
+        Async twin of :meth:`Client.enable_checkpoints`.
+
+        Args:
+            container_id: Container ID
+            interval_seconds: Checkpoint interval
+            max_checkpoints: Maximum checkpoints to retain
+        """
+        await self._request(
+            "POST",
+            f"/containers/{container_id}/checkpoints",
+            json={
+                "enabled": True,
+                "interval_seconds": interval_seconds,
+                "max_checkpoints": max_checkpoints,
+            },
+        )
+
+    async def aget_state(self, container_id: str) -> bytes:
+        """Get current state snapshot as bytes (async).
+
+        Async twin of :meth:`Client.get_state`.
+
+        Args:
+            container_id: Container ID
+
+        Returns:
+            Raw snapshot data
+        """
+        snapshot = await self.create_snapshot(container_id, SnapshotType.CHECKPOINT)
+        response = await self._client.get(f"/snapshots/{snapshot.id}/data")
+        if response.status_code >= 400:
+            self._handle_error(response)
+        return response.content
 
     async def get_snapshot(self, snapshot_id: str) -> Snapshot:
         """Get snapshot by ID."""
@@ -1744,9 +2025,7 @@ class AsyncClient(BaseClient):
             reason=data.get("reason", ""),
             snapshot_id=data.get("snapshot_id"),
             created_at=_parse_dt(data["created_at"]),
-            completed_at=_parse_dt(data["completed_at"])
-            if data.get("completed_at")
-            else None,
+            completed_at=_parse_dt(data["completed_at"]) if data.get("completed_at") else None,
             error=data.get("error"),
         )
 
@@ -1764,9 +2043,7 @@ class AsyncClient(BaseClient):
             reason=data.get("reason", ""),
             snapshot_id=data.get("snapshot_id"),
             created_at=_parse_dt(data["created_at"]),
-            completed_at=_parse_dt(data["completed_at"])
-            if data.get("completed_at")
-            else None,
+            completed_at=_parse_dt(data["completed_at"]) if data.get("completed_at") else None,
             error=data.get("error"),
         )
 
@@ -1796,9 +2073,7 @@ class AsyncClient(BaseClient):
                 reason=item.get("reason", ""),
                 snapshot_id=item.get("snapshot_id"),
                 created_at=_parse_dt(item["created_at"]),
-                completed_at=_parse_dt(item["completed_at"])
-                if item.get("completed_at")
-                else None,
+                completed_at=_parse_dt(item["completed_at"]) if item.get("completed_at") else None,
                 error=item.get("error"),
             )
             for item in data.get("clones", [])
@@ -1877,8 +2152,12 @@ class AsyncClient(BaseClient):
         reservation_id: Optional[str] = None,
         min_provider_tier: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, Any]:
-        """Deploy a container directly (non-escrow path)."""
+    ) -> DeployDirectResponse:
+        """Deploy a container directly (non-escrow path).
+
+        Returns:
+            Typed DeployDirectResponse (container_id, status, regions, etc.)
+        """
         payload: Dict[str, Any] = {"image": image}
         if resources:
             payload["resources"] = resources.model_dump()
@@ -1898,7 +2177,8 @@ class AsyncClient(BaseClient):
         if env:
             payload["env"] = env
 
-        return await self._request("POST", "/deploy", json=payload)
+        data = await self._request("POST", "/deploy", json=payload)
+        return _parse_deploy_direct_response(data)
 
     # Migration
 
@@ -1947,9 +2227,146 @@ class AsyncClient(BaseClient):
 
     # Status
 
-    async def get_status(self) -> Dict[str, Any]:
-        """Get API status."""
-        return await self._request("GET", "/status")
+    async def get_status(self) -> APIStatus:
+        """Get API status.
+
+        Returns:
+            Typed APIStatus (version, uptime, healthy, ...).
+        """
+        data = await self._request("GET", "/status")
+        return APIStatus(
+            version=data.get("version", ""),
+            uptime=data.get("uptime", 0),
+            healthy=data.get("healthy", False),
+            providers_online=data.get("providers_online", 0),
+            containers_running=data.get("containers_running", 0),
+            timestamp=_parse_dt(data.get("timestamp")),
+        )
+
+    # Subdomains
+
+    async def create_subdomain(
+        self,
+        container_id: str,
+        subdomain: str,
+        custom_domain: Optional[str] = None,
+        tls_enabled: bool = True,
+    ) -> Subdomain:
+        """Create a subdomain mapping for an exposed container."""
+        payload = SubdomainCreate(
+            container_id=container_id,
+            subdomain=subdomain,
+            custom_domain=custom_domain,
+            tls_enabled=tls_enabled,
+        ).model_dump()
+        data = await self._request("POST", "/subdomains", json=payload)
+        return _parse_subdomain(data)
+
+    async def get_subdomain(self, subdomain_id: str) -> Subdomain:
+        """Get a subdomain mapping by ID."""
+        data = await self._request("GET", f"/subdomains/{subdomain_id}")
+        return _parse_subdomain(data)
+
+    async def list_subdomains(self, container_id: Optional[str] = None) -> List[Subdomain]:
+        """List subdomain mappings, optionally filtered by container."""
+        params = {"container_id": container_id} if container_id else None
+        data = await self._request("GET", "/subdomains", params=params)
+        return [_parse_subdomain(item) for item in data.get("subdomains", [])]
+
+    async def update_subdomain(
+        self,
+        subdomain_id: str,
+        custom_domain: Optional[str] = None,
+        tls_enabled: Optional[bool] = None,
+    ) -> Subdomain:
+        """Update a subdomain mapping."""
+        payload: Dict[str, Any] = {}
+        if custom_domain is not None:
+            payload["custom_domain"] = custom_domain
+        if tls_enabled is not None:
+            payload["tls_enabled"] = tls_enabled
+        data = await self._request("PATCH", f"/subdomains/{subdomain_id}", json=payload)
+        return _parse_subdomain(data)
+
+    async def delete_subdomain(self, subdomain_id: str) -> None:
+        """Delete a subdomain mapping."""
+        await self._request("DELETE", f"/subdomains/{subdomain_id}")
+
+    # Storage
+
+    async def create_bucket(self, name: str, region: Optional[str] = None) -> StorageBucket:
+        """Create an object-storage bucket."""
+        payload: Dict[str, Any] = {"name": name}
+        if region:
+            payload["region"] = region
+        data = await self._request("POST", "/storage/buckets", json=payload)
+        return _parse_storage_bucket(data)
+
+    async def list_buckets(self) -> List[StorageBucket]:
+        """List object-storage buckets."""
+        data = await self._request("GET", "/storage/buckets")
+        return [_parse_storage_bucket(item) for item in data.get("buckets", [])]
+
+    async def delete_bucket(self, name: str) -> None:
+        """Delete an object-storage bucket."""
+        await self._request("DELETE", f"/storage/buckets/{name}")
+
+    async def upload_object(
+        self,
+        bucket: str,
+        key: str,
+        content_type: str = "application/octet-stream",
+    ) -> StorageUploadResponse:
+        """Request a presigned upload for an object (async)."""
+        payload: Dict[str, Any] = {"key": key, "content_type": content_type}
+        data = await self._request("POST", f"/storage/buckets/{bucket}/objects", json=payload)
+        return _parse_storage_upload_response(data)
+
+    async def list_objects(self, bucket: str, prefix: Optional[str] = None) -> List[StorageObject]:
+        """List objects in a bucket."""
+        params = {"prefix": prefix} if prefix else None
+        data = await self._request("GET", f"/storage/buckets/{bucket}/objects", params=params)
+        return [_parse_storage_object(item) for item in data.get("objects", [])]
+
+    async def get_object_url(self, bucket: str, key: str) -> str:
+        """Get a presigned URL for an object."""
+        data = await self._request("GET", f"/storage/buckets/{bucket}/objects/{key}/url")
+        return data.get("url", "")
+
+    async def delete_object(self, bucket: str, key: str) -> None:
+        """Delete an object from a bucket."""
+        await self._request("DELETE", f"/storage/buckets/{bucket}/objects/{key}")
+
+    # Proxy
+
+    async def create_proxy_rule(
+        self,
+        container_id: str,
+        listen_port: int,
+        target_host: str,
+        target_port: int,
+        protocol: str = "tcp",
+    ) -> ProxyRule:
+        """Create a reverse-proxy rule."""
+        payload: Dict[str, Any] = {
+            "container_id": container_id,
+            "listen_port": listen_port,
+            "target_host": target_host,
+            "target_port": target_port,
+            "protocol": protocol,
+        }
+        data = await self._request("POST", "/proxy/rules", json=payload)
+        return _parse_proxy_rule(data)
+
+    async def list_proxy_rules(self, container_id: Optional[str] = None) -> List[ProxyRule]:
+        """List reverse-proxy rules, optionally filtered by container."""
+        params = {"container_id": container_id} if container_id else None
+        data = await self._request("GET", "/proxy/rules", params=params)
+        return [_parse_proxy_rule(item) for item in data.get("rules", [])]
+
+    async def delete_proxy_rule(self, rule_id: str) -> None:
+        """Delete a reverse-proxy rule."""
+        await self._request("DELETE", f"/proxy/rules/{rule_id}")
 
     # Crawling
 
@@ -2133,9 +2550,7 @@ class AsyncClient(BaseClient):
 
     async def set_agent_memory(self, agent_id: str, key: str, value: str) -> None:
         """Set a memory entry for an agent."""
-        await self._request(
-            "POST", f"/agents/{agent_id}/memory", json={"key": key, "value": value}
-        )
+        await self._request("POST", f"/agents/{agent_id}/memory", json={"key": key, "value": value})
 
     async def delete_agent_memory(self, agent_id: str, key: str) -> None:
         """Delete a memory entry for an agent."""
