@@ -1069,3 +1069,102 @@ class MemoryEntry(BaseModel):
     key: str = ""
     value: str = ""
     updated_at: Optional[datetime] = None
+
+
+# --- Typed responses for previously untyped (Dict[str, Any]) endpoints ---
+
+
+class DeployDirectResponse(BaseModel):
+    """Typed response from the direct (non-escrow) deploy endpoint."""
+
+    container_id: str
+    status: str = ""
+    regions: List[str] = Field(default_factory=list)
+    onion_address: Optional[str] = None
+    locations: List[ReplicaLocation] = Field(default_factory=list)
+    created_at: Optional[datetime] = None
+
+
+class APIStatus(BaseModel):
+    """Typed response from the API status endpoint."""
+
+    version: str = ""
+    uptime: int = 0
+    healthy: bool = False
+    providers_online: int = 0
+    containers_running: int = 0
+    timestamp: Optional[datetime] = None
+
+
+# --- Subdomain CRUD models ---
+
+
+class Subdomain(BaseModel):
+    """A subdomain mapping for an exposed container."""
+
+    id: str
+    container_id: str = ""
+    subdomain: str = ""
+    custom_domain: Optional[str] = None
+    tls_enabled: bool = False
+    created_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+
+
+class SubdomainCreate(BaseModel):
+    """Request payload for creating a subdomain mapping."""
+
+    container_id: str
+    subdomain: str
+    custom_domain: Optional[str] = None
+    tls_enabled: bool = True
+
+
+# --- Object storage models ---
+
+
+class StorageBucket(BaseModel):
+    """An object-storage bucket."""
+
+    id: str = ""
+    name: str
+    region: str = ""
+    size_bytes: int = 0
+    object_count: int = 0
+    created_at: Optional[datetime] = None
+
+
+class StorageObject(BaseModel):
+    """An object stored in a bucket."""
+
+    key: str
+    bucket: str = ""
+    size_bytes: int = 0
+    content_type: str = ""
+    etag: str = ""
+    last_modified: Optional[datetime] = None
+
+
+class StorageUploadResponse(BaseModel):
+    """Response returned after uploading an object."""
+
+    key: str
+    bucket: str = ""
+    etag: str = ""
+    size_bytes: int = 0
+    url: str = ""
+
+
+# --- Reverse-proxy rule models ---
+
+
+class ProxyRule(BaseModel):
+    """A reverse-proxy rule routing a listen port to a container target."""
+
+    id: str
+    container_id: str = ""
+    listen_port: int = 0
+    target_host: str = ""
+    target_port: int = 0
+    protocol: str = "tcp"
+    created_at: Optional[datetime] = None

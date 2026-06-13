@@ -13,6 +13,7 @@ from typing import Dict, Optional
 try:
     from eth_account import Account
     from eth_account.messages import encode_defunct
+
     HAS_WEB3 = True
 except ImportError:
     HAS_WEB3 = False
@@ -235,6 +236,51 @@ class WalletSessionAuth(AuthStrategy):
         assert self._session_token is not None
         return self._session_token
 
+    async def _authenticate_async(self) -> None:
+        """Perform challenge-response to get a session token, without blocking the event loop.
+
+        Mirrors :meth:`_authenticate` but uses ``httpx.AsyncClient`` so it is safe to call
+        from inside an async context (the synchronous variant would block the event loop).
+        """
+        import httpx
+
+        async with httpx.AsyncClient() as c:
+            # Step 1: Get challenge
+            resp = await c.post(
+                f"{self._api_base_url}/auth/challenge",
+                json={"address": self._wallet_address},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            challenge = resp.json()
+
+            # Step 2: Sign challenge message with EIP-191
+            message_encoded = encode_defunct(text=challenge["message"])
+            signed = self._account.sign_message(message_encoded)
+
+            # Step 3: Verify signature and get session token
+            resp = await c.post(
+                f"{self._api_base_url}/auth/verify",
+                json={
+                    "address": self._wallet_address,
+                    "message": challenge["message"],
+                    "signature": "0x" + signed.signature.hex(),
+                },
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        self._session_token = data["access_token"]
+        self._token_expires_at = time.time() + data.get("expires_in", 3600) - 60
+
+    async def _ensure_token_async(self) -> str:
+        """Async twin of :meth:`_ensure_token` that never blocks the event loop."""
+        if self._session_token is None or time.time() >= self._token_expires_at:
+            await self._authenticate_async()
+        assert self._session_token is not None
+        return self._session_token
+
     def refresh(self) -> None:
         """Force re-authentication (e.g. after a 401)."""
         self._session_token = None
@@ -244,6 +290,16 @@ class WalletSessionAuth(AuthStrategy):
     def get_auth_headers(self, message: Optional[str] = None) -> Dict[str, str]:
         """Get Bearer session token header."""
         token = self._ensure_token()
+        return {"Authorization": f"Bearer {token}"}
+
+    async def get_auth_headers_async(self, message: Optional[str] = None) -> Dict[str, str]:
+        """Async twin of :meth:`get_auth_headers`.
+
+        Used by ``AsyncClient`` so that session establishment does not block the
+        event loop. Non-session strategies do not expose this method and the
+        async client falls back to the synchronous (non-blocking) variant.
+        """
+        token = await self._ensure_token_async()
         return {"Authorization": f"Bearer {token}"}
 
     @property

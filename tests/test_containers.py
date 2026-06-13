@@ -159,8 +159,10 @@ class TestDeployDirect:
 
         result = client.deploy_direct(image="python:3.11")
 
-        assert result["container_id"] == "mb-new123"
-        assert result["status"] == "pending"
+        # deploy_direct now returns a typed DeployDirectResponse (SDK-04).
+        assert result.container_id == "mb-new123"
+        assert result.status == "pending"
+        assert result.regions == ["europe"]
 
     @respx.mock
     def test_deploy_direct_full(self, client, base_url):
@@ -192,7 +194,10 @@ class TestDeployDirect:
             env={"DEBUG": "1"},
         )
 
-        assert result["replica_count"] == 3
+        assert result.container_id == "mb-full123"
+        assert result.status == "running"
+        assert result.onion_address == "xyz.onion"
+        assert len(result.regions) == 3
         assert route.called
 
 
@@ -371,7 +376,9 @@ class TestAsyncContainers:
         )
 
         result = await async_client.deploy_direct(image="python:3.11")
-        assert result["container_id"] == "mb-async123"
+        # deploy_direct now returns a typed DeployDirectResponse (SDK-04).
+        assert result.container_id == "mb-async123"
+        assert result.status == "pending"
 
         await async_client.close()
 

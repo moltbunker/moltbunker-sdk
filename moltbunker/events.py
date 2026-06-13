@@ -123,9 +123,7 @@ class EventStream:
             except Exception:
                 if not self._running:
                     break
-                logger.warning(
-                    "WebSocket connection failed, retrying in %.1fs", backoff
-                )
+                logger.warning("WebSocket connection failed, retrying in %.1fs", backoff)
 
             finally:
                 if self._ws:
@@ -265,15 +263,11 @@ class AsyncEventStream:
                     # Re-subscribe
                     channels = list(self._callbacks.keys())
                     if channels:
-                        await self._send(
-                            {"type": "subscribe", "data": {"channels": channels}}
-                        )
+                        await self._send({"type": "subscribe", "data": {"channels": channels}})
 
                     while self._running:
                         try:
-                            msg_str = await asyncio.wait_for(
-                                ws.recv(), timeout=_PING_INTERVAL
-                            )
+                            msg_str = await asyncio.wait_for(ws.recv(), timeout=_PING_INTERVAL)
                             if isinstance(msg_str, str):
                                 await self._handle_message(json.loads(msg_str))
                         except asyncio.TimeoutError:
@@ -287,9 +281,7 @@ class AsyncEventStream:
             except Exception:
                 if not self._running:
                     break
-                logger.warning(
-                    "Async WebSocket connection failed, retrying in %.1fs", backoff
-                )
+                logger.warning("Async WebSocket connection failed, retrying in %.1fs", backoff)
             finally:
                 self._ws = None
 

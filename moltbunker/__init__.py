@@ -36,6 +36,21 @@ Usage - Async Client:
         deployment = await bot.adeploy()
 """
 
+# Single source of truth for the package version: read installed dist metadata,
+# which always reflects pyproject.toml. Computed *before* submodule imports so
+# that ``from . import __version__`` inside submodules (e.g. client.py) resolves.
+try:
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as _pkg_version
+
+    try:
+        __version__ = _pkg_version("moltbunker")
+    except PackageNotFoundError:
+        # Imported from a source tree without an installed dist.
+        __version__ = "0.0.0+dev"
+except ImportError:  # pragma: no cover - importlib.metadata is stdlib on 3.8+
+    __version__ = "0.0.0+dev"
+
 from .auth import APIKeyAuth, AuthStrategy, WalletAuth, WalletSessionAuth, get_auth_from_env
 from .client import AsyncClient, Client
 from .events import AsyncEventStream, EventStream
@@ -61,6 +76,7 @@ from .models import (
     AgentInvokeResponse,
     AgentSpec,
     AgentStatus,
+    APIStatus,
     Bot,
     BotStatus,
     Catalog,
@@ -78,12 +94,14 @@ from .models import (
     CrawlJobStatus,
     CrawlResult,
     CrawlStats,
+    DeployDirectResponse,
     Deployment,
     MCPToolDef,
     MemoryEntry,
     Migration,
     MigrationStatus,
     NetworkMode,
+    ProxyRule,
     Region,
     ReplicaLocation,
     ResourceLimits,
@@ -91,13 +109,17 @@ from .models import (
     RuntimeStatus,
     Snapshot,
     SnapshotType,
+    StorageBucket,
+    StorageObject,
+    StorageUploadResponse,
+    Subdomain,
+    SubdomainCreate,
     ThreatLevel,
     ThreatLevelValue,
     ThreatSignal,
     WalletBalance,
 )
 
-__version__ = "0.3.0"
 __all__ = [
     # Clients
     "Client",
@@ -142,6 +164,18 @@ __all__ = [
     "CatalogTier",
     "Migration",
     "MigrationStatus",
+    # Typed responses
+    "DeployDirectResponse",
+    "APIStatus",
+    # Subdomains
+    "Subdomain",
+    "SubdomainCreate",
+    # Storage
+    "StorageBucket",
+    "StorageObject",
+    "StorageUploadResponse",
+    # Proxy
+    "ProxyRule",
     # Crawling
     "CrawlConfig",
     "CrawlJob",

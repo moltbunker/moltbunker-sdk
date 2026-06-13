@@ -591,3 +591,369 @@ class TestModels:
         assert config.auto_clone_on_threat is True
         assert config.max_clones == 10
         assert config.sync_state is False
+
+
+# --- SDK-04: typed responses, typed 404s, CRUD, async parity ---
+
+import importlib.metadata  # noqa: E402
+
+from moltbunker import (  # noqa: E402
+    APIStatus,
+    DeployDirectResponse,
+    ProxyRule,
+    StorageBucket,
+    StorageObject,
+    StorageUploadResponse,
+    Subdomain,
+)
+from moltbunker.exceptions import (  # noqa: E402
+    BotNotFoundError,
+    ContainerNotFoundError,
+    RuntimeNotFoundError,
+)
+
+
+class TestTypedResponses:
+    """deploy_direct and get_status now return typed Pydantic models."""
+
+    @respx.mock
+    def test_deploy_direct_typed(self, client, base_url):
+        respx.post(f"{base_url}/deploy").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "container_id": "mb-abc123",
+                    "status": "running",
+                    "regions": ["americas", "europe"],
+                    "onion_address": "abc.onion",
+                    "locations": [{"region": "americas", "country": "US"}],
+                    "created_at": "2024-01-01T00:00:00Z",
+                },
+            )
+        )
+
+        result = client.deploy_direct(image="nginx:latest")
+
+        assert isinstance(result, DeployDirectResponse)
+        assert result.container_id == "mb-abc123"
+        assert result.status == "running"
+        assert result.regions == ["americas", "europe"]
+        assert result.onion_address == "abc.onion"
+        assert result.locations[0].region == "americas"
+
+    @respx.mock
+    def test_get_status_typed(self, client, base_url):
+        respx.get(f"{base_url}/status").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "version": "1.2.3",
+                    "uptime": 99999,
+                    "healthy": True,
+                    "providers_online": 42,
+                    "containers_running": 7,
+                    "timestamp": "2024-01-01T00:00:00Z",
+                },
+            )
+        )
+
+        result = client.get_status()
+
+        assert isinstance(result, APIStatus)
+        assert result.version == "1.2.3"
+        assert result.healthy is True
+        assert result.providers_online == 42
+        assert result.containers_running == 7
+
+
+class TestTyped404Errors:
+    """404 responses are dispatched to resource-specific NotFoundError subtypes."""
+
+    @respx.mock
+    def test_404_bot(self, client, base_url):
+        respx.get(f"{base_url}/bots/x").mock(
+            return_value=httpx.Response(404, json={"error": "bot not found"})
+        )
+        with pytest.raises(BotNotFoundError):
+            client.get_bot("x")
+
+    @respx.mock
+    def test_404_runtime(self, client, base_url):
+        respx.get(f"{base_url}/runtimes/x").mock(
+            return_value=httpx.Response(404, json={"error": "runtime not found"})
+        )
+        with pytest.raises(RuntimeNotFoundError):
+            client.get_runtime("x")
+
+    @respx.mock
+    def test_404_container(self, client, base_url):
+        respx.get(f"{base_url}/containers/x").mock(
+            return_value=httpx.Response(404, json={"error": "container not found"})
+        )
+        with pytest.raises(ContainerNotFoundError):
+            client.get_container("x")
+
+    @respx.mock
+    def test_404_generic(self, client, base_url):
+        respx.get(f"{base_url}/snapshots/x").mock(
+            return_value=httpx.Response(404, json={"error": "snapshot not found"})
+        )
+        with pytest.raises(NotFoundError) as exc_info:
+            client.get_snapshot("x")
+        # The generic path must NOT raise one of the resource-specific subtypes.
+        assert not isinstance(exc_info.value, BotNotFoundError)
+        assert not isinstance(exc_info.value, RuntimeNotFoundError)
+        assert not isinstance(exc_info.value, ContainerNotFoundError)
+
+
+class TestSubdomainsCRUD:
+    """Subdomain CRUD round-trips through typed models."""
+
+    @respx.mock
+    def test_subdomains_crud(self, client, base_url):
+        created = {
+            "id": "sd_1",
+            "container_id": "mb-1",
+            "subdomain": "my-app",
+            "custom_domain": None,
+            "tls_enabled": True,
+            "created_at": "2024-01-01T00:00:00Z",
+        }
+        respx.post(f"{base_url}/subdomains").mock(return_value=httpx.Response(200, json=created))
+        respx.get(f"{base_url}/subdomains").mock(
+            return_value=httpx.Response(200, json={"subdomains": [created]})
+        )
+        respx.get(f"{base_url}/subdomains/sd_1").mock(
+            return_value=httpx.Response(200, json=created)
+        )
+        updated = dict(created, custom_domain="app.example.com")
+        respx.patch(f"{base_url}/subdomains/sd_1").mock(
+            return_value=httpx.Response(200, json=updated)
+        )
+        respx.delete(f"{base_url}/subdomains/sd_1").mock(return_value=httpx.Response(204))
+
+        sd = client.create_subdomain(container_id="mb-1", subdomain="my-app")
+        assert isinstance(sd, Subdomain)
+        assert sd.id == "sd_1"
+        assert sd.subdomain == "my-app"
+        assert sd.tls_enabled is True
+
+        listed = client.list_subdomains()
+        assert len(listed) == 1
+        assert listed[0].id == "sd_1"
+
+        got = client.get_subdomain("sd_1")
+        assert got.container_id == "mb-1"
+
+        patched = client.update_subdomain("sd_1", custom_domain="app.example.com")
+        assert patched.custom_domain == "app.example.com"
+
+        assert client.delete_subdomain("sd_1") is None
+
+
+class TestStorageCRUD:
+    """Storage bucket + object operations round-trip through typed models."""
+
+    @respx.mock
+    def test_storage_crud(self, client, base_url):
+        bucket = {
+            "id": "bk_1",
+            "name": "my-bucket",
+            "region": "americas",
+            "size_bytes": 1024,
+            "object_count": 2,
+            "created_at": "2024-01-01T00:00:00Z",
+        }
+        obj = {
+            "key": "file.txt",
+            "bucket": "my-bucket",
+            "size_bytes": 512,
+            "content_type": "text/plain",
+            "etag": "etag123",
+            "last_modified": "2024-01-01T00:00:00Z",
+        }
+        respx.post(f"{base_url}/storage/buckets").mock(
+            return_value=httpx.Response(200, json=bucket)
+        )
+        respx.get(f"{base_url}/storage/buckets").mock(
+            return_value=httpx.Response(200, json={"buckets": [bucket]})
+        )
+        respx.get(f"{base_url}/storage/buckets/my-bucket/objects").mock(
+            return_value=httpx.Response(200, json={"objects": [obj]})
+        )
+        respx.post(f"{base_url}/storage/buckets/my-bucket/objects").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "key": "file.txt",
+                    "bucket": "my-bucket",
+                    "etag": "etag123",
+                    "size_bytes": 512,
+                    "url": "https://signed.example/put/file.txt",
+                },
+            )
+        )
+        respx.get(f"{base_url}/storage/buckets/my-bucket/objects/file.txt/url").mock(
+            return_value=httpx.Response(200, json={"url": "https://signed.example/file.txt"})
+        )
+        respx.delete(f"{base_url}/storage/buckets/my-bucket/objects/file.txt").mock(
+            return_value=httpx.Response(204)
+        )
+        respx.delete(f"{base_url}/storage/buckets/my-bucket").mock(return_value=httpx.Response(204))
+
+        bk = client.create_bucket("my-bucket", region="americas")
+        assert isinstance(bk, StorageBucket)
+        assert bk.name == "my-bucket"
+
+        buckets = client.list_buckets()
+        assert buckets[0].object_count == 2
+
+        objects = client.list_objects("my-bucket")
+        assert isinstance(objects[0], StorageObject)
+        assert objects[0].key == "file.txt"
+
+        upload = client.upload_object("my-bucket", "file.txt")
+        assert isinstance(upload, StorageUploadResponse)
+        assert upload.url == "https://signed.example/put/file.txt"
+        assert upload.etag == "etag123"
+
+        url = client.get_object_url("my-bucket", "file.txt")
+        assert url == "https://signed.example/file.txt"
+
+        assert client.delete_object("my-bucket", "file.txt") is None
+        assert client.delete_bucket("my-bucket") is None
+
+
+class TestProxyRules:
+    """Reverse-proxy rule CRUD round-trips through typed models."""
+
+    @respx.mock
+    def test_proxy_rules(self, client, base_url):
+        rule = {
+            "id": "pr_1",
+            "container_id": "mb-1",
+            "listen_port": 8080,
+            "target_host": "127.0.0.1",
+            "target_port": 80,
+            "protocol": "tcp",
+            "created_at": "2024-01-01T00:00:00Z",
+        }
+        respx.post(f"{base_url}/proxy/rules").mock(return_value=httpx.Response(200, json=rule))
+        respx.get(f"{base_url}/proxy/rules").mock(
+            return_value=httpx.Response(200, json={"rules": [rule]})
+        )
+        respx.delete(f"{base_url}/proxy/rules/pr_1").mock(return_value=httpx.Response(204))
+
+        pr = client.create_proxy_rule(
+            container_id="mb-1",
+            listen_port=8080,
+            target_host="127.0.0.1",
+            target_port=80,
+        )
+        assert isinstance(pr, ProxyRule)
+        assert pr.id == "pr_1"
+        assert pr.listen_port == 8080
+
+        rules = client.list_proxy_rules()
+        assert rules[0].target_host == "127.0.0.1"
+
+        assert client.delete_proxy_rule("pr_1") is None
+
+
+class TestAsyncParity:
+    """Async twins for checkpoints + state and async CRUD."""
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_enable_checkpoints_async(self, async_client, base_url):
+        respx.post(f"{base_url}/containers/x/checkpoints").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        # Must not raise.
+        await async_client.aenable_checkpoints("x")
+        await async_client.close()
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_get_state_async(self, async_client, base_url):
+        respx.post(f"{base_url}/snapshots").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "snap_1",
+                    "container_id": "x",
+                    "type": "checkpoint",
+                    "size": 5,
+                    "checksum": "abc",
+                    "created_at": "2024-01-01T00:00:00Z",
+                },
+            )
+        )
+        respx.get(f"{base_url}/snapshots/snap_1/data").mock(
+            return_value=httpx.Response(200, content=b"state")
+        )
+
+        result = await async_client.aget_state("x")
+        assert result == b"state"
+        await async_client.close()
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_deploy_direct_async_typed(self, async_client, base_url):
+        respx.post(f"{base_url}/deploy").mock(
+            return_value=httpx.Response(200, json={"container_id": "mb-async", "status": "running"})
+        )
+        result = await async_client.deploy_direct(image="nginx:latest")
+        assert isinstance(result, DeployDirectResponse)
+        assert result.container_id == "mb-async"
+        await async_client.close()
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_subdomain_async(self, async_client, base_url):
+        respx.post(f"{base_url}/subdomains").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "sd_a",
+                    "container_id": "mb-1",
+                    "subdomain": "app",
+                    "tls_enabled": True,
+                },
+            )
+        )
+        sd = await async_client.create_subdomain(container_id="mb-1", subdomain="app")
+        assert isinstance(sd, Subdomain)
+        assert sd.id == "sd_a"
+        await async_client.close()
+
+
+class TestVersionSingleSource:
+    """__version__ is sourced from installed dist metadata (pyproject.toml)."""
+
+    def test_version_single_source(self):
+        import moltbunker
+
+        assert moltbunker.__version__ == importlib.metadata.version("moltbunker")
+
+
+class TestCapabilityProbe:
+    """Operator-gated endpoints return 404; SDK surfaces a catchable NotFoundError."""
+
+    @respx.mock
+    def test_capability_probe_crawl_404(self, client, base_url):
+        respx.post(f"{base_url}/crawl/jobs").mock(
+            return_value=httpx.Response(404, json={"error": "feature not enabled"})
+        )
+        with pytest.raises(NotFoundError) as exc_info:
+            client.create_crawl_job(urls=["https://example.com"])
+        assert "not enabled" in str(exc_info.value)
+
+    @respx.mock
+    def test_capability_probe_agents_404(self, client, base_url):
+        respx.post(f"{base_url}/agents").mock(
+            return_value=httpx.Response(404, json={"error": "feature not enabled"})
+        )
+        with pytest.raises(NotFoundError) as exc_info:
+            client.deploy_agent(name="probe")
+        assert "not enabled" in str(exc_info.value)
